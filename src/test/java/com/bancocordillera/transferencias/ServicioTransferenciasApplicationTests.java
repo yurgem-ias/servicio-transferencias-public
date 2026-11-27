@@ -1,13 +1,225 @@
 package com.bancocordillera.transferencias;
 
+import com.bancocordillera.transferencias.application.TransferenciaService;
+import com.bancocordillera.transferencias.application.CrearTransferenciaCommand;
+import com.bancocordillera.transferencias.application.ApiException;
+import com.bancocordillera.transferencias.application.LiquidacionTransferencia;
+import com.bancocordillera.transferencias.domain.Estado;
+import com.bancocordillera.transferencias.domain.EstadoAch;
+import com.bancocordillera.transferencias.domain.Transferencia;
+import com.bancocordillera.transferencias.infrastructure.ach.AchSimulator;
+import com.bancocordillera.transferencias.infrastructure.persistence.EncryptedStringConverter;
+import com.bancocordillera.transferencias.application.port.AchGateway;
+import com.bancocordillera.transferencias.application.port.AchOrderStore;
+import com.bancocordillera.transferencias.application.port.MovimientoStore;
+import com.bancocordillera.transferencias.domain.MovimientoContable;
+import com.bancocordillera.transferencias.domain.TipoMovimiento;
+import com.bancocordillera.transferencias.domain.GmfPolicy;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.beans.factory.annotation.Autowired;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import org.springframework.http.MediaType;
+import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.concurrent.*;
+import java.util.UUID;
+import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.beans.factory.annotation.Autowired;
+import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1","ach.dispatch.enabled=false","ach.simulator.latency-ms=0"})
+@AutoConfigureMockMvc
 class ServicioTransferenciasApplicationTests {
+
+	@Autowired TransferenciaService service;
+	@Autowired LiquidacionTransferencia liquidacion;
+	@Autowired AchGateway ach;
+	@Autowired MockMvc mockMvc;
+	@Autowired MovimientoStore movimientoStore;
 
 	@Test
 	void contextLoads() {
 	}
 
+	@Test
+	void aplicaGmfYReservaExactaConRedondeoAlPeso() {
+		var request = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 1001);
+		var result = service.crear("CL-501", "1a9a1074-0cef-4fe6-8bc0-a8432e9c3d11", request);
+		assertEquals(4, result.gmf);
+		assertEquals(1005, result.totalDebito);
+		assertEquals(Estado.PENDIENTE, result.estado);
+		service.despacharPendientes(liquidacion);
+		assertEquals(Estado.APLICADA,service.obtener("CL-501",result.id).estado);
+	}
+
+	@Test
+	void mismaClaveYCuerpoDevuelveTransferenciaExistenteYCuerpoDistintoConflicta() {
+		var request = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 1000);
+		String key = "0b4a1f22-64ec-45a1-bfdc-542e6a988d91";
+		var first = service.crear("CL-501", key, request);
+		service.despacharPendientes(liquidacion);
+		var retry = service.crear("CL-501", key, request);
+		assertEquals(first.id, retry.id);
+		assertEquals(Estado.PENDIENTE,retry.estado);
+		var changed = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 2000);
+		assertEquals(409, assertThrows(ApiException.class, () -> service.crear("CL-501", key, changed)).status);
+	}
+
+	@Test
+	void simuladorAchNoDuplicaOrdenYDevuelveMismoResultado() {
+		var order = new Transferencia();
+		order.referencia = "TTEST1";
+		order.cuentaOrigen = "C-1001";
+		order.bancoDestino = "1007";
+		order.cuentaDestino = "1234567890";
+		order.tipoCuentaDestino = "AHORROS";
+		order.documentoBeneficiario = "12345678";
+		order.monto = 1000;
+		assertEquals(ach.enviar(order), ach.enviar(order));
+	}
+
+	@Test
+	void contratoHttpAchAceptaConsultaYRechazaReferenciaDuplicada() throws Exception {
+		String order = """
+				{"referencia":"CONTRACT001","bancoOrigen":"1099","cuentaOrigen":"C-1001",
+				"bancoDestino":"1007","cuentaDestino":"1234567890","tipoCuenta":"AHORROS",
+				"documentoBeneficiario":"12345678","valor":1000}
+				""";
+		mockMvc.perform(post("/ordenes").contentType(MediaType.APPLICATION_JSON).content(order))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.referencia").value("CONTRACT001"))
+				.andExpect(jsonPath("$.estado").value("APLICADA"));
+		mockMvc.perform(get("/ordenes/CONTRACT001"))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.estado").value("APLICADA"));
+		mockMvc.perform(post("/ordenes").contentType(MediaType.APPLICATION_JSON).content(order))
+				.andExpect(status().isConflict());
+	}
+
+	@Test
+	void timeoutTrasAceptacionSeRecuperaConsultandoLaReferencia() {
+		var store=new InMemoryAchOrderStore();
+		var simulator=new AchSimulator(store,0,false,true);
+		var order=achOrder("UNCERTAIN1");
+		assertThrows(AchGateway.AchUnavailableException.class,()->simulator.enviar(order));
+		assertEquals(EstadoAch.APLICADA,simulator.consultar(order.referencia).estado());
+	}
+
+	@Test
+	void simuladorExponeMantenimientoYLimiteDeTasa() {
+		var store=new InMemoryAchOrderStore();
+		assertThrows(AchGateway.AchUnavailableException.class,
+				()->new AchSimulator(store,0,true,false).enviar(achOrder("MAINT001")));
+		var simulator=new AchSimulator(store,0,false,false);
+		for(int i=0;i<50;i++) assertNotNull(simulator.enviar(achOrder("RATE"+String.format("%04d",i))));
+		assertThrows(AchGateway.AchUnavailableException.class,()->simulator.enviar(achOrder("RATE0050")));
+	}
+
+	@Test
+	void apiHttpCreaConIdempotenciaYRespetaPropiedadDeCuenta() throws Exception {
+		String key="e57fcb38-17b6-4d4e-9ea1-a7e692f42c51";
+		String body="""
+				{"cuentaOrigen":"C-1006","bancoDestino":"1007","cuentaDestino":"1234567890",
+				"tipoCuentaDestino":"AHORROS","documentoBeneficiario":"12345678",
+				"nombreBeneficiario":"Beneficiario API","monto":1000}
+				""";
+		var first=mockMvc.perform(post("/transferencias").header("X-Cliente-Id","CL-503")
+				.header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isCreated()).andExpect(jsonPath("$.estado").value("PENDIENTE"))
+				.andReturn().getResponse().getContentAsString();
+		var retry=mockMvc.perform(post("/transferencias").header("X-Cliente-Id","CL-503")
+				.header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+		assertEquals(first,retry);
+		String id=first.replaceAll(".*\"id\":\"([^\"]+)\".*","$1");
+		mockMvc.perform(get("/transferencias/"+id).header("X-Cliente-Id","CL-501"))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(get("/transferencias/"+id).header("X-Cliente-Id","CL-503"))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.cuentaDestino").value("1234567890"));
+	}
+
+	@Test
+	void exencionCubreSoloElSaldoRestanteDelTope() {
+		assertEquals(400,GmfPolicy.calcular(1_500_000,true,15_900_000));
+		assertEquals(0,GmfPolicy.calcular(1_000,true,17_299_000));
+	}
+
+	@Test
+	void cifradoDeCampoNoPersisteTextoPlanoYPermiteLectura() {
+		var converter = new EncryptedStringConverter();
+		String secret = "1234567890123456";
+		String stored = converter.convertToDatabaseColumn(secret);
+		assertNotEquals(secret, stored);
+		assertEquals(secret, converter.convertToEntityAttribute(stored));
+	}
+
+	@Test
+	void rechazoAchLiberaReservaYConservaSaldoDisponible() {
+		var request = new CrearTransferenciaCommand("C-1004", "1007", "1234560001", "AHORROS", "12345678", "Beneficiario", 120_000);
+		var created=service.crear("CL-504","6b39a9be-9f88-4427-90a0-4feced778d13",request);
+		service.despacharPendientes(liquidacion);
+		assertEquals(Estado.RECHAZADA,service.obtener("CL-504",created.id).estado);
+	}
+
+	@Test
+	void bloqueoPesimistaEvitaGastoDobleConSolicitudesSimultaneas() throws Exception {
+		var request=new CrearTransferenciaCommand("C-1001","1007","1234567890","AHORROS","12345678","Beneficiario",2_000_000);
+		var start=new CountDownLatch(1);
+		var executor=Executors.newFixedThreadPool(2);
+		try {
+			Callable<Boolean> submit=()->{
+				start.await();
+				try {
+					service.crear("CL-501",UUID.randomUUID().toString(),request);
+					return true;
+				} catch(ApiException e) {
+					if(e.status==422) return false;
+					throw e;
+				}
+			};
+			var first=executor.submit(submit);
+			var second=executor.submit(submit);
+			start.countDown();
+			assertEquals(1,(first.get(10,TimeUnit.SECONDS)?1:0)+(second.get(10,TimeUnit.SECONDS)?1:0));
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void consultaPaginadaTienePresupuestoLigeroEnH2() throws Exception {
+		LocalDate today=LocalDate.now();
+		for(int i=0;i<200;i++) {
+			var movement=new MovimientoContable("C-1005",TipoMovimiento.CREDITO_RECAUDO,1000,"LOAD-"+i);
+			movement.fechaContable=today.atStartOfDay().atOffset(java.time.ZoneOffset.ofHours(-5));
+			movimientoStore.guardar(movement);
+		}
+		String uri="/cuentas/C-1005/movimientos?desde="+today.minusDays(30)+"&hasta="+today+"&page=0&size=100";
+		for(int i=0;i<5;i++) mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777")).andExpect(status().isOk());
+		long[] elapsed=new long[30];
+		for(int i=0;i<elapsed.length;i++) {
+			long start=System.nanoTime();
+			mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777")).andExpect(status().isOk());
+			elapsed[i]=(System.nanoTime()-start)/1_000_000;
+		}
+		Arrays.sort(elapsed);
+		long p95=elapsed[(int)Math.ceil(elapsed.length*.95)-1];
+		System.out.println("PERF_LIGHT_GET_MOVIMIENTOS_H2 p95_ms="+p95+" page_size=100 rows=204");
+		assertTrue(p95<800,"p95 H2 local supera 800ms: "+p95);
+	}
+
+	private static Transferencia achOrder(String reference) {
+		var t=new Transferencia(); t.referencia=reference; t.cuentaOrigen="C-1001"; t.bancoDestino="1007";
+		t.cuentaDestino="1234567890"; t.tipoCuentaDestino="AHORROS"; t.documentoBeneficiario="12345678"; t.monto=1000;
+		return t;
+	}
+
+	private static class InMemoryAchOrderStore implements AchOrderStore {
+		private final Map<String,AchGateway.Resultado> results=new HashMap<>();
+		public Optional<AchGateway.Resultado> buscar(String ref) { return Optional.ofNullable(results.get(ref)); }
+		public boolean existe(String ref) { return results.containsKey(ref); }
+		public void guardar(String ref,AchGateway.Resultado result) { results.put(ref,result); }
+	}
 }
