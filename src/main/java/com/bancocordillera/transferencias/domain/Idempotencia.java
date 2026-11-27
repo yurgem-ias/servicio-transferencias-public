@@ -1,9 +1,0 @@
-package com.bancocordillera.transferencias.domain;
-
-public class Idempotencia {
-    public String clave, huella, transferenciaId;
-    public Idempotencia() {}
-    public Idempotencia(String clave,String huella,String id) {
-        this.clave=clave; this.huella=huella; this.transferenciaId=id;
-    }
-}

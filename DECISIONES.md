@@ -1,5 +1,5 @@
 # Registro de decisiones — DS-BE-20261119-m43t
-Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05:00 · Fin: 2026-11-27 18:45:26 -05:00
+Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05:00 · Fin: 2026-11-27 18:54:25 -05:00
 
 ## Supuestos
 | # | Supuesto | Por qué lo asumí | Qué cambiaría si es falso |
@@ -25,7 +25,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** Bloquear la fila de cuenta durante autorización y reserva.
 - **Por qué:** La corrección monetaria tiene prioridad; limita contención a la cuenta afectada.
 - **Consecuencias y trade-offs:** La transacción debe ser corta; nunca esperar red ACH dentro de ella en diseño productivo.
-- **Dónde se ve:** `CuentaRepository.buscarBloqueada`, `TransferenciaService`.
+- **Dónde se ve:** `infrastructure/adapter/out/persistence/Repositories`, `application/usecase/TransferenciaService`.
 
 ### D-03 GMF sobre excedente exento
 - **Tema:** diseño
@@ -34,7 +34,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** Calcular el GMF solo sobre el excedente y aplicar redondeo entero mitad hacia arriba con aritmética entera.
 - **Por qué:** Coincide con regla y umbral de medio peso.
 - **Consecuencias y trade-offs:** El acumulado se reinicia al cambiar `YearMonth`; el calendario y cierres regulatorios deben confirmarse con Operaciones.
-- **Dónde se ve:** `domain/GmfPolicy`, `application/TransferenciaService`.
+- **Dónde se ve:** `domain/policy/GmfPolicy`, `application/usecase/TransferenciaService`.
 
 ### D-04 Cifrado autenticado
 - **Tema:** seguridad
@@ -52,7 +52,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** Persistir clave, huella SHA-256 con campos codificados por longitud y transferencia en la misma transacción de reserva; repetir la comprobación bajo bloqueo de cuenta y devolver snapshot PENDIENTE.
 - **Por qué:** La unicidad la impone la BD.
 - **Consecuencias y trade-offs:** La unicidad se impone con PK de BD; una clave usada por distintos clientes no revela la transferencia.
-- **Dónde se ve:** `domain/Idempotencia`, `application/TransferenciaService`.
+- **Dónde se ve:** `domain/model/Idempotencia`, `application/usecase/TransferenciaService`.
 
 ### D-06 Extractos paginados y acotados
 - **Tema:** rendimiento
@@ -61,7 +61,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** 100 por defecto, 500 máximo, máximo 31 días inclusivos, filtro en BD e índice por cuenta/fecha/ID.
 - **Por qué:** La consulta no puede materializar todos los movimientos en memoria.
 - **Consecuencias y trade-offs:** Requiere paginación cliente y medición real bajo carga.
-- **Dónde se ve:** `infrastructure/web/ApiController`, `infrastructure/persistence/MovimientoEntity`, README.
+- **Dónde se ve:** `infrastructure/adapter/in/web/ApiController`, `infrastructure/adapter/out/persistence/MovimientoEntity`, README.
 
 ### D-07 Simulador ACH persistente y despacho asíncrono
 - **Tema:** pruebas
@@ -70,7 +70,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** Transacción HTTP corta, worker de estados pendientes, consulta GET antes de POST/reintento, backoff exponencial y simulador HTTP que persiste referencias y respuestas.
 - **Por qué:** Evita bloquear el POST y reconcilia una respuesta perdida usando la misma referencia.
 - **Consecuencias y trade-offs:** Simulador y contrato cubiertos en test, pero comparte la BD local y no demuestra mTLS ni la red de producción.
-- **Dónde se ve:** `application/port/AchGateway`, `application/TransferenciaService`, `application/LiquidacionTransferencia`, `infrastructure/ach/AchDispatcher`, `infrastructure/ach/AchSimulator`.
+- **Dónde se ve:** `application/port/out/AchGateway`, `application/usecase/DespacharTransferencias`, `application/usecase/LiquidacionTransferencia`, `infrastructure/adapter/in/scheduler/AchDispatcher`, `infrastructure/adapter/out/ach/AchSimulator`.
 
 ### D-08 Identidad delegada al gateway
 - **Tema:** seguridad
@@ -79,7 +79,7 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Decisión:** Usar `X-Cliente-Id` y documentar que solo gateway confiable debe invocarlo.
 - **Por qué:** No se afirma validar un token que la aplicación no verifica.
 - **Consecuencias y trade-offs:** No desplegar públicamente hasta implementar autenticación y autorización de infraestructura.
-- **Dónde se ve:** `infrastructure/web/ApiController`, README.
+- **Dónde se ve:** `infrastructure/adapter/in/web/ApiController`, README.
 
 ### D-09 Alcance de verificación
 - **Tema:** pruebas
@@ -94,10 +94,19 @@ Inicio: 2026-11-27 18:20:41 -05:00 · Fin de la Parte 1: 2026-11-27 18:24:21 -05
 - **Tema:** arquitectura
 - **Contexto:** La implementación inicial mezclaba HTTP, reglas financieras, JPA y simulación ACH en un solo paquete.
 - **Alternativas consideradas:** capas acopladas (menos mapeo inicial; difícil cambiar adaptadores); puertos y adaptadores (mapeo explícito; dominio aislado).
-- **Decisión:** `domain` mantiene reglas/modelos, `application` declara casos de uso y puertos, `infrastructure` implementa web, persistencia y ACH; entidades JPA se mapean a modelos de dominio.
+- **Decisión:** `domain/model` y `domain/policy` contienen conceptos/reglas puras; `application/port/in` expone casos de uso, `application/port/out` define dependencias externas, `application/usecase` orquesta; `infrastructure/adapter/in` y `/out` implementan las entradas y salidas.
 - **Por qué:** Reglas y pruebas no necesitan depender de HTTP, JPA ni del sistema externo.
 - **Consecuencias y trade-offs:** Más archivos y conversión explícita entre entidades y dominio; facilita pruebas y sustitución de infraestructura.
-- **Dónde se ve:** `src/main/java/com/bancocordillera/transferencias/{domain,application,infrastructure}`.
+- **Dónde se ve:** `src/main/java/com/bancocordillera/transferencias/{domain,application,infrastructure}`; `JpaStores` mapea persistencia a dominio.
+
+### D-11 Puertos independientes de Spring Data
+- **Tema:** arquitectura
+- **Contexto:** Un contrato de aplicación que expone `Page`/`Pageable` obliga a casos de uso y adaptadores entrantes a conocer Spring Data.
+- **Alternativas consideradas:** usar tipos Spring en todos los contratos (menos código; mayor acoplamiento); traducir a `PageQuery`/`PageResult` propios (mapeo adicional; límites independientes del framework).
+- **Decisión:** Mantener comandos, resultados y paginación en DTOs de aplicación; usar `Page`/`Pageable` solo dentro del adaptador JPA.
+- **Por qué:** La API y los casos de uso mantienen contratos estables si cambia el mecanismo de persistencia.
+- **Consecuencias y trade-offs:** El adaptador traduce el resultado paginado; las anotaciones Spring `@Service` y `@Transactional` se mantienen en los casos de uso como integración pragmática para conservar límites transaccionales claros.
+- **Dónde se ve:** `application/dto`, `application/port/in`, `application/port/out/MovimientoStore`, `infrastructure/adapter/out/persistence/JpaStores`.
 
 ## Lo que dejé fuera y por qué
 

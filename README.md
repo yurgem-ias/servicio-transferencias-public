@@ -7,10 +7,14 @@ Servicio Spring Boot para reservar y aplicar transferencias interbancarias, calc
 La aplicación sigue puertos y adaptadores:
 
 - `domain`: modelos y reglas financieras sin dependencias de Spring ni JPA (`GmfPolicy`).
-- `application`: casos de uso, comandos y puertos de entrada/salida.
-- `infrastructure/web`: controladores REST, validación de DTOs y traducción de errores.
-- `infrastructure/persistence`: entidades JPA, repositorios y adaptadores de los puertos.
-- `infrastructure/ach`: adaptador ACH simulado y worker de despacho/reconciliación.
+- `application/port/in`: casos de uso expuestos a HTTP y al scheduler.
+- `application/port/out`: puertos de persistencia e integración ACH; no exponen tipos de Spring Data.
+- `application/usecase` y `application/dto`: orquestación y contratos internos de aplicación.
+- `infrastructure/adapter/in`: adaptadores de entrada web y scheduler.
+- `infrastructure/adapter/out`: adaptadores de salida JPA y ACH simulado.
+- `infrastructure/config`: configuración de framework; la clase de arranque permanece en el paquete raíz para conservar el escaneo de componentes.
+
+Las dependencias apuntan hacia dentro: los adaptadores llaman puertos de entrada, los casos de uso consumen puertos de salida y solo infraestructura conoce Spring Data/JPA. Los puertos de persistencia pertenecen a aplicación; el dominio no declara repositorios técnicos.
 
 El POST persiste la reserva, transferencia PENDIENTE y la clave idempotente en una transacción corta; el worker despacha fuera de la transacción HTTP. Antes de reintentar una orden consulta su referencia en ACH. Estados y ordenes simuladas persisten en BD para recuperar después de reinicios.
 

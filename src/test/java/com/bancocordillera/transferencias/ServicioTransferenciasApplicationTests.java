@@ -1,20 +1,20 @@
 package com.bancocordillera.transferencias;
 
-import com.bancocordillera.transferencias.application.TransferenciaService;
-import com.bancocordillera.transferencias.application.CrearTransferenciaCommand;
+import com.bancocordillera.transferencias.application.usecase.TransferenciaService;
+import com.bancocordillera.transferencias.application.dto.CrearTransferenciaCommand;
 import com.bancocordillera.transferencias.application.ApiException;
-import com.bancocordillera.transferencias.application.LiquidacionTransferencia;
-import com.bancocordillera.transferencias.domain.Estado;
-import com.bancocordillera.transferencias.domain.EstadoAch;
-import com.bancocordillera.transferencias.domain.Transferencia;
-import com.bancocordillera.transferencias.infrastructure.ach.AchSimulator;
-import com.bancocordillera.transferencias.infrastructure.persistence.EncryptedStringConverter;
-import com.bancocordillera.transferencias.application.port.AchGateway;
-import com.bancocordillera.transferencias.application.port.AchOrderStore;
-import com.bancocordillera.transferencias.application.port.MovimientoStore;
-import com.bancocordillera.transferencias.domain.MovimientoContable;
-import com.bancocordillera.transferencias.domain.TipoMovimiento;
-import com.bancocordillera.transferencias.domain.GmfPolicy;
+import com.bancocordillera.transferencias.application.port.in.DespacharTransferenciasUseCase;
+import com.bancocordillera.transferencias.domain.model.Estado;
+import com.bancocordillera.transferencias.domain.model.EstadoAch;
+import com.bancocordillera.transferencias.domain.model.Transferencia;
+import com.bancocordillera.transferencias.infrastructure.adapter.out.ach.AchSimulator;
+import com.bancocordillera.transferencias.infrastructure.adapter.out.persistence.EncryptedStringConverter;
+import com.bancocordillera.transferencias.application.port.out.AchGateway;
+import com.bancocordillera.transferencias.application.port.out.AchOrderStore;
+import com.bancocordillera.transferencias.application.port.out.MovimientoStore;
+import com.bancocordillera.transferencias.domain.model.MovimientoContable;
+import com.bancocordillera.transferencias.domain.model.TipoMovimiento;
+import com.bancocordillera.transferencias.domain.policy.GmfPolicy;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServicioTransferenciasApplicationTests {
 
 	@Autowired TransferenciaService service;
-	@Autowired LiquidacionTransferencia liquidacion;
+	@Autowired DespacharTransferenciasUseCase despacharTransferencias;
 	@Autowired AchGateway ach;
 	@Autowired MockMvc mockMvc;
 	@Autowired MovimientoStore movimientoStore;
@@ -49,11 +49,11 @@ class ServicioTransferenciasApplicationTests {
 	void aplicaGmfYReservaExactaConRedondeoAlPeso() {
 		var request = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 1001);
 		var result = service.crear("CL-501", "1a9a1074-0cef-4fe6-8bc0-a8432e9c3d11", request);
-		assertEquals(4, result.gmf);
-		assertEquals(1005, result.totalDebito);
-		assertEquals(Estado.PENDIENTE, result.estado);
-		service.despacharPendientes(liquidacion);
-		assertEquals(Estado.APLICADA,service.obtener("CL-501",result.id).estado);
+		assertEquals(4, result.gmf());
+		assertEquals(1005, result.totalDebito());
+		assertEquals(Estado.PENDIENTE.name(), result.estado());
+		despacharTransferencias.ejecutar();
+		assertEquals(Estado.APLICADA.name(),service.obtener("CL-501",result.id()).estado());
 	}
 
 	@Test
@@ -61,10 +61,10 @@ class ServicioTransferenciasApplicationTests {
 		var request = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 1000);
 		String key = "0b4a1f22-64ec-45a1-bfdc-542e6a988d91";
 		var first = service.crear("CL-501", key, request);
-		service.despacharPendientes(liquidacion);
+		despacharTransferencias.ejecutar();
 		var retry = service.crear("CL-501", key, request);
-		assertEquals(first.id, retry.id);
-		assertEquals(Estado.PENDIENTE,retry.estado);
+		assertEquals(first.id(), retry.id());
+		assertEquals(Estado.PENDIENTE.name(),retry.estado());
 		var changed = new CrearTransferenciaCommand("C-1001", "1007", "1234567890", "AHORROS", "12345678", "Beneficiario", 2000);
 		assertEquals(409, assertThrows(ApiException.class, () -> service.crear("CL-501", key, changed)).status);
 	}
@@ -159,8 +159,8 @@ class ServicioTransferenciasApplicationTests {
 	void rechazoAchLiberaReservaYConservaSaldoDisponible() {
 		var request = new CrearTransferenciaCommand("C-1004", "1007", "1234560001", "AHORROS", "12345678", "Beneficiario", 120_000);
 		var created=service.crear("CL-504","6b39a9be-9f88-4427-90a0-4feced778d13",request);
-		service.despacharPendientes(liquidacion);
-		assertEquals(Estado.RECHAZADA,service.obtener("CL-504",created.id).estado);
+		despacharTransferencias.ejecutar();
+		assertEquals(Estado.RECHAZADA.name(),service.obtener("CL-504",created.id()).estado());
 	}
 
 	@Test
