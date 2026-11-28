@@ -7,6 +7,8 @@ import jakarta.persistence.*;
 class IdempotenciaEntity {
     @Id String clave;
     @Column(nullable=false) String huella;
-    @Column(nullable=false) String transferenciaId;
+    String transferenciaId;
+    String clienteId;
+    long gmfInicial, totalDebitoInicial;
     protected IdempotenciaEntity() {}
 }

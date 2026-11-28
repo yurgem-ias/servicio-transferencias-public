@@ -14,6 +14,12 @@ interface CuentaRepository extends JpaRepository<CuentaEntity,String> {
     Optional<CuentaEntity> buscarBloqueada(@Param("id") String id);
 }
 interface TransferenciaRepository extends JpaRepository<TransferenciaEntity,String> {
+    @Query("select max(t.creadaEn) from TransferenciaEntity t where t.cuentaOrigen=:cuenta")
+    java.time.Instant ultimaCreacion(@Param("cuenta") String cuenta);
+    @Query("select coalesce(sum(t.monto),0) from TransferenciaEntity t where t.cuentaOrigen=:cuenta and t.estado in (com.bancocordillera.transferencias.domain.model.Estado.PENDIENTE,com.bancocordillera.transferencias.domain.model.Estado.ENVIADA)")
+    long montoPendiente(@Param("cuenta") String cuenta);
+    @Query("select count(t) from TransferenciaEntity t where t.cuentaOrigen=:cuenta and t.estado in (com.bancocordillera.transferencias.domain.model.Estado.PENDIENTE,com.bancocordillera.transferencias.domain.model.Estado.ENVIADA) and (t.creadaEn<:fecha or (t.creadaEn=:fecha and t.id<:id))")
+    long anterioresPendientes(@Param("cuenta") String cuenta, @Param("fecha") java.time.Instant fecha, @Param("id") String id);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select t from TransferenciaEntity t where t.id=:id")
     java.util.Optional<TransferenciaEntity> buscarBloqueada(@org.springframework.data.repository.query.Param("id") String id);
@@ -23,5 +29,9 @@ interface TransferenciaRepository extends JpaRepository<TransferenciaEntity,Stri
 interface MovimientoRepository extends JpaRepository<MovimientoEntity,String> {
     Page<MovimientoEntity> findByCuentaIdAndFechaContableBetweenOrderByFechaContableDescIdAsc(String cuentaId, java.time.OffsetDateTime desde, java.time.OffsetDateTime hasta, Pageable pageable);
 }
-interface IdempotenciaRepository extends JpaRepository<IdempotenciaEntity,String> {}
+interface IdempotenciaRepository extends JpaRepository<IdempotenciaEntity,String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from IdempotenciaEntity i where i.clave=:clave")
+    Optional<IdempotenciaEntity> bloquear(@Param("clave") String clave);
+}
 interface AchOrderRepository extends JpaRepository<AchOrderEntity,String> {}

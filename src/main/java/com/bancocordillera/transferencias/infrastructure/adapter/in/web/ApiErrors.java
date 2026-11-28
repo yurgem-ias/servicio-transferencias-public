@@ -12,6 +12,7 @@ import java.util.Map;
 
 @RestControllerAdvice
 class ApiErrors {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ApiErrors.class);
     @ExceptionHandler({MethodArgumentNotValidException.class, MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class, MissingRequestHeaderException.class,
             HttpMessageNotReadableException.class})
@@ -24,6 +25,7 @@ class ApiErrors {
     }
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String,String>> unexpected(Exception e) {
+        log.error("Error interno de API tipo={}",e.getClass().getName());
         return ResponseEntity.internalServerError().body(Map.of("error","Error interno"));
     }
 }

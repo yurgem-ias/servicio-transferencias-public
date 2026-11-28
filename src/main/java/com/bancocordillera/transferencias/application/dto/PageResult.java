@@ -8,6 +8,6 @@ public record PageResult<T>(List<T> content, int page, int size, long totalEleme
     }
 
     public boolean hasNext() {
-        return (long) (page + 1) * size < totalElements;
+        return ((long) page + 1) * size < totalElements;
     }
 }

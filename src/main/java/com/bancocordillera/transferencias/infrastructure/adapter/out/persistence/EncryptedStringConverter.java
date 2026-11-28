@@ -13,12 +13,27 @@ import java.util.Base64;
 public class EncryptedStringConverter implements AttributeConverter<String, String> {
     private static final byte[] DEV_KEY = "local-dev-key-change-me-32byte!!".getBytes(java.nio.charset.StandardCharsets.UTF_8);
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static byte[] key() {
-        String configured=System.getenv("FIELD_ENCRYPTION_KEY");
+    private final org.springframework.core.env.Environment environment;
+
+    public EncryptedStringConverter() {
+        this.environment=null;
+    }
+
+    public EncryptedStringConverter(org.springframework.core.env.Environment environment) {
+        this.environment=environment;
+    }
+
+    public void validateConfiguration() {
+        key();
+    }
+
+    private byte[] key() {
+        String configured=environment==null?System.getenv("FIELD_ENCRYPTION_KEY"):environment.getProperty("FIELD_ENCRYPTION_KEY");
         if (configured==null || configured.isBlank()) {
             String profile=System.getenv("SPRING_PROFILES_ACTIVE");
-            String environment=System.getenv("APP_ENV");
-            if("prod".equalsIgnoreCase(environment)||(profile!=null&&profile.toLowerCase().contains("prod")))
+            String appEnvironment=System.getenv("APP_ENV");
+            if("prod".equalsIgnoreCase(appEnvironment)||(profile!=null&&profile.toLowerCase().contains("prod"))
+                    || (this.environment!=null && this.environment.matchesProfiles("prod")))
                 throw new IllegalStateException("FIELD_ENCRYPTION_KEY es obligatorio en producción");
             return DEV_KEY;
         }

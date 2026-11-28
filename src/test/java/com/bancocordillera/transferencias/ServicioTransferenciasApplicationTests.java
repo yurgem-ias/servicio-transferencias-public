@@ -31,7 +31,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1","ach.dispatch.enabled=false","ach.simulator.latency-ms=0"})
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1","ach.dispatch.enabled=false","ach.simulator.latency-ms=0"})
 @AutoConfigureMockMvc
 class ServicioTransferenciasApplicationTests {
 
@@ -40,6 +41,7 @@ class ServicioTransferenciasApplicationTests {
 	@Autowired AchGateway ach;
 	@Autowired MockMvc mockMvc;
 	@Autowired MovimientoStore movimientoStore;
+	@Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
 	@Test
 	void contextLoads() {
@@ -157,10 +159,14 @@ class ServicioTransferenciasApplicationTests {
 
 	@Test
 	void rechazoAchLiberaReservaYConservaSaldoDisponible() {
+        long disponible=jdbc.queryForObject("select saldo_disponible from cuentas where id='C-1004'",Long.class);
 		var request = new CrearTransferenciaCommand("C-1004", "1007", "1234560001", "AHORROS", "12345678", "Beneficiario", 120_000);
 		var created=service.crear("CL-504","6b39a9be-9f88-4427-90a0-4feced778d13",request);
 		despacharTransferencias.ejecutar();
 		assertEquals(Estado.RECHAZADA.name(),service.obtener("CL-504",created.id()).estado());
+        assertEquals(disponible,jdbc.queryForObject("select saldo_disponible from cuentas where id='C-1004'",Long.class));
+        assertEquals(0L,jdbc.queryForObject("select reservado from cuentas where id='C-1004'",Long.class));
+        assertEquals("R01",service.obtener("CL-504",created.id()).codigoRechazo());
 	}
 
 	@Test
@@ -189,26 +195,95 @@ class ServicioTransferenciasApplicationTests {
 	}
 
 	@Test
-	void consultaPaginadaTienePresupuestoLigeroEnH2() throws Exception {
+	void consultaPaginadaTienePresupuestoMedido() throws Exception {
 		LocalDate today=LocalDate.now();
-		for(int i=0;i<200;i++) {
-			var movement=new MovimientoContable("C-1005",TipoMovimiento.CREDITO_RECAUDO,1000,"LOAD-"+i);
-			movement.fechaContable=today.atStartOfDay().atOffset(java.time.ZoneOffset.ofHours(-5));
-			movimientoStore.guardar(movement);
-		}
+        var fecha=today.atStartOfDay().atOffset(java.time.ZoneOffset.ofHours(-5));
+        for(int batch=0;batch<60;batch++) {
+            java.util.List<Object[]> rows=new ArrayList<>();
+            for(int i=0;i<1000;i++) {
+                int n=batch*1000+i;
+                rows.add(new Object[]{"LOAD-"+n,"C-1005",fecha,"CREDITO_RECAUDO",1000,"LOAD-"+n});
+            }
+            jdbc.batchUpdate("insert into movimientos (id,cuenta_id,fecha_contable,tipo,valor,referencia) values (?,?,?,?,?,?)",rows);
+        }
+        long rows=jdbc.queryForObject("select count(*) from movimientos where cuenta_id=? and fecha_contable>=? and fecha_contable<?",
+                Long.class,"C-1005",today.minusDays(30).atStartOfDay().atOffset(java.time.ZoneOffset.ofHours(-5)),
+                today.plusDays(1).atStartOfDay().atOffset(java.time.ZoneOffset.ofHours(-5)));
 		String uri="/cuentas/C-1005/movimientos?desde="+today.minusDays(30)+"&hasta="+today+"&page=0&size=100";
 		for(int i=0;i<5;i++) mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777")).andExpect(status().isOk());
 		long[] elapsed=new long[30];
 		for(int i=0;i<elapsed.length;i++) {
 			long start=System.nanoTime();
-			mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777")).andExpect(status().isOk());
+			mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.movimientos.length()").value(100))
+                    .andExpect(jsonPath("$.total").value(rows))
+                    .andExpect(jsonPath("$.haySiguiente").value(true));
 			elapsed[i]=(System.nanoTime()-start)/1_000_000;
 		}
 		Arrays.sort(elapsed);
 		long p95=elapsed[(int)Math.ceil(elapsed.length*.95)-1];
-		System.out.println("PERF_LIGHT_GET_MOVIMIENTOS_H2 p95_ms="+p95+" page_size=100 rows=204");
-		assertTrue(p95<800,"p95 H2 local supera 800ms: "+p95);
+        String motor;
+        try(var connection=java.util.Objects.requireNonNull(jdbc.getDataSource()).getConnection()) {
+            motor=connection.getMetaData().getDatabaseProductName();
+        }
+		System.out.println("PERF_LIGHT_GET_MOVIMIENTOS engine="+motor+" p95_ms="+p95+" page_size=100 rows="+rows);
+		assertTrue(p95<800,"p95 "+motor+" supera 800ms: "+p95);
+        String primera=mockMvc.perform(get(uri).header("X-Cliente-Id","CL-777"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String siguiente=mockMvc.perform(get(uri.replace("page=0","page=1")).header("X-Cliente-Id","CL-777"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.movimientos.length()").value(100))
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<String> idsPrimera=com.jayway.jsonpath.JsonPath.read(primera,"$.movimientos[*].id");
+        java.util.List<String> idsSiguiente=com.jayway.jsonpath.JsonPath.read(siguiente,"$.movimientos[*].id");
+        assertEquals(100,new HashSet<>(idsPrimera).size());
+        assertTrue(Collections.disjoint(idsPrimera,idsSiguiente));
+        mockMvc.perform(get(uri.replace("size=100","size=500")).header("X-Cliente-Id","CL-777"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.movimientos.length()").value(500));
 	}
+
+    @Test
+    void postTienePresupuestoLocalSinEsperarLaCompensacion() throws Exception {
+        String body="""
+                {"cuentaOrigen":"C-1006","bancoDestino":"1007","cuentaDestino":"1234567890",
+                "tipoCuentaDestino":"AHORROS","documentoBeneficiario":"12345678",
+                "nombreBeneficiario":"Beneficiario","monto":1000}
+                """;
+        long[] elapsed=new long[20];
+        for(int i=0;i<elapsed.length;i++) {
+            long start=System.nanoTime();
+            mockMvc.perform(post("/transferencias").header("X-Cliente-Id","CL-503")
+                    .header("Idempotency-Key",UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.estado").value("PENDIENTE"));
+            elapsed[i]=(System.nanoTime()-start)/1_000_000;
+        }
+        Arrays.sort(elapsed);
+        long p95=elapsed[(int)Math.ceil(elapsed.length*.95)-1];
+        System.out.println("PERF_LIGHT_POST_TRANSFERENCIAS p95_ms="+p95+" samples="+elapsed.length);
+        assertTrue(p95<1500,"p95 POST local supera 1500ms: "+p95);
+    }
+
+    @Test
+    void extractoRechazaRangosTamanoYAccesoAjeno() throws Exception {
+        String base="/cuentas/C-1005/movimientos?desde=2026-11-01&hasta=2026-11-03";
+        mockMvc.perform(get(base+"&size=501").header("X-Cliente-Id","CL-777")).andExpect(status().isBadRequest());
+        mockMvc.perform(get(base+"&page=-1").header("X-Cliente-Id","CL-777")).andExpect(status().isBadRequest());
+        mockMvc.perform(get(base).header("X-Cliente-Id","CL-501")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/cuentas/C-1005/movimientos?desde=2026-10-01&hasta=2026-11-03")
+                .header("X-Cliente-Id","CL-777")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void validacionNoExponeDatosDelBeneficiario() throws Exception {
+        String body="""
+                {"cuentaOrigen":"C-1006","bancoDestino":"1007","cuentaDestino":"INVALID_PRIVATE_ACCOUNT",
+                "tipoCuentaDestino":"AHORROS","documentoBeneficiario":"PRIVATE_DOCUMENT",
+                "nombreBeneficiario":"PRIVATE_NAME","monto":1000}
+                """;
+        String error=mockMvc.perform(post("/transferencias").header("X-Cliente-Id","CL-503")
+                .header("Idempotency-Key",UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andReturn().getResponse().getContentAsString();
+        assertFalse(error.contains("PRIVATE_"));
+    }
 
 	private static Transferencia achOrder(String reference) {
 		var t=new Transferencia(); t.referencia=reference; t.cuentaOrigen="C-1001"; t.bancoDestino="1007";

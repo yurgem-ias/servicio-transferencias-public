@@ -7,6 +7,9 @@ import com.bancocordillera.transferencias.application.dto.PageResult;
 import com.bancocordillera.transferencias.domain.model.*;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.time.LocalDate;
 import java.util.Optional;
 
@@ -28,7 +31,13 @@ class JpaCuentaStore implements CuentaStore {
 @Repository
 class JpaTransferenciaStore implements TransferenciaStore {
     private final TransferenciaRepository repo;
-    JpaTransferenciaStore(TransferenciaRepository repo) { this.repo=repo; }
+    private final AuditoriaStore auditoria;
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    JpaTransferenciaStore(TransferenciaRepository repo,AuditoriaStore auditoria) {
+        this.repo=repo; this.auditoria=auditoria;
+    }
     @Override public Optional<Transferencia> findById(String id) { return repo.findById(id).map(JpaStores::domain); }
     @Override public Optional<Transferencia> buscarBloqueada(String id) { return repo.buscarBloqueada(id).map(JpaStores::domain); }
     @Override public Transferencia guardar(Transferencia t) {
@@ -42,8 +51,103 @@ class JpaTransferenciaStore implements TransferenciaStore {
         e.periodoGmf=t.periodoGmf==null?null:t.periodoGmf.toString();
         return JpaStores.domain(repo.save(e));
     }
+
     @Override public java.util.List<Transferencia> buscarPorEstados(Estado primero,Estado segundo,java.time.Instant ahora,int limite) {
-        return repo.buscarDespachables(java.util.List.of(primero,segundo),ahora,PageRequest.of(0,limite)).stream().map(JpaStores::domain).toList();
+        var estados=java.util.List.of(primero,segundo);
+        return entityManager.createQuery("""
+                select t from TransferenciaEntity t
+                where t.estado in :estados
+                  and (t.nextAttemptAt is null or t.nextAttemptAt<=:ahora)
+                  and (t.dispatchLeaseUntil is null or t.dispatchLeaseUntil<=:ahora)
+                  and not exists (
+                    select earlier.id from TransferenciaEntity earlier
+                    where earlier.cuentaOrigen=t.cuentaOrigen
+                      and earlier.estado in :estados
+                      and (earlier.creadaEn<t.creadaEn
+                           or (earlier.creadaEn=t.creadaEn and earlier.id<t.id))
+                  )
+                order by t.creadaEn asc, t.id asc
+                """,TransferenciaEntity.class)
+                .setParameter("estados",estados)
+                .setParameter("ahora",ahora)
+                .setMaxResults(limite)
+                .getResultList().stream().map(JpaStores::domain).toList();
+    }
+
+    @Override
+    @Transactional
+    public Optional<Transferencia> reclamarParaDespacho(String id,java.time.Instant ahora,
+                                                         java.time.Instant leaseHasta,String token) {
+        int updated=entityManager.createQuery("""
+                update TransferenciaEntity t
+                set t.dispatchLeaseToken=:token,
+                    t.dispatchLeaseUntil=:leaseHasta,t.actualizadaEn=:ahora
+                where t.id=:id
+                  and t.estado in :estados
+                  and (t.nextAttemptAt is null or t.nextAttemptAt<=:ahora)
+                  and (t.dispatchLeaseUntil is null or t.dispatchLeaseUntil<=:ahora)
+                  and not exists (
+                    select earlier.id from TransferenciaEntity earlier
+                    where earlier.cuentaOrigen=t.cuentaOrigen
+                      and earlier.estado in :estados
+                      and (earlier.creadaEn<t.creadaEn
+                           or (earlier.creadaEn=t.creadaEn and earlier.id<t.id))
+                  )
+                """)
+                .setParameter("token",token)
+                .setParameter("leaseHasta",leaseHasta)
+                .setParameter("ahora",ahora)
+                .setParameter("id",id)
+                .setParameter("estados",java.util.List.of(Estado.PENDIENTE,Estado.ENVIADA))
+                .executeUpdate();
+        if(updated!=1) return Optional.empty();
+        entityManager.flush();
+        entityManager.clear();
+        return repo.findById(id).map(JpaStores::domain);
+    }
+
+    @Override
+    @Transactional
+    public boolean confirmarEntrega(String id,String token,java.time.Instant cuando) {
+        int updated=entityManager.createQuery("""
+                update TransferenciaEntity t set t.estado=:enviada,t.actualizadaEn=:cuando
+                where t.id=:id and t.dispatchLeaseToken=:token and t.estado=:pendiente
+                """)
+                .setParameter("enviada",Estado.ENVIADA).setParameter("pendiente",Estado.PENDIENTE)
+                .setParameter("cuando",cuando).setParameter("id",id).setParameter("token",token)
+                .executeUpdate();
+        entityManager.flush();
+        entityManager.clear();
+        if(updated==1) {
+            auditoria.registrar(repo.findById(id).map(JpaStores::domain).orElseThrow());
+            return true;
+        }
+        return entityManager.createQuery("""
+                select count(t) from TransferenciaEntity t
+                where t.id=:id and t.dispatchLeaseToken=:token and t.estado=:enviada
+                """,Long.class)
+                .setParameter("id",id).setParameter("token",token).setParameter("enviada",Estado.ENVIADA)
+                .getSingleResult()==1;
+    }
+
+    @Override
+    @Transactional
+    public boolean guardarDespacho(Transferencia t,String token) {
+        int updated=entityManager.createQuery("""
+                update TransferenciaEntity t
+                set t.achAttempts=:attempts,t.nextAttemptAt=:nextAttemptAt,
+                    t.actualizadaEn=:actualizadaEn,t.dispatchLeaseToken=null,
+                    t.dispatchLeaseUntil=null
+                where t.id=:id and t.dispatchLeaseToken=:token and t.estado in :estados
+                """)
+                .setParameter("attempts",t.achAttempts)
+                .setParameter("nextAttemptAt",t.nextAttemptAt)
+                .setParameter("actualizadaEn",t.actualizadaEn)
+                .setParameter("id",t.id)
+                .setParameter("token",token)
+                .setParameter("estados",java.util.List.of(Estado.PENDIENTE,Estado.ENVIADA))
+                .executeUpdate();
+        return updated==1;
     }
 }
 
@@ -69,10 +173,24 @@ class JpaMovimientoStore implements MovimientoStore {
 @Repository
 class JpaIdempotenciaStore implements IdempotenciaStore {
     private final IdempotenciaRepository repo;
-    JpaIdempotenciaStore(IdempotenciaRepository repo) { this.repo=repo; }
+    private final IdempotenciaClaim claim;
+    JpaIdempotenciaStore(IdempotenciaRepository repo, IdempotenciaClaim claim) { this.repo=repo; this.claim=claim; }
     @Override public Optional<Idempotencia> findById(String id) { return repo.findById(id).map(JpaStores::domain); }
+    @Override public void preparar(String clave, String cliente, String huella) {
+        if (!repo.existsById(clave)) {
+            try {
+                claim.insertar(clave, cliente, huella);
+            } catch (org.springframework.dao.DataIntegrityViolationException exception) {
+                if (!repo.existsById(clave)) throw exception;
+            }
+        }
+    }
+    @Override public Idempotencia reclamarBloqueada(String clave, String cliente, String huella) {
+        return repo.bloquear(clave).map(JpaStores::domain).orElseThrow();
+    }
     @Override public Idempotencia guardar(Idempotencia i) {
-        IdempotenciaEntity e=new IdempotenciaEntity(); e.clave=i.clave; e.huella=i.huella; e.transferenciaId=i.transferenciaId;
+        IdempotenciaEntity e=repo.bloquear(i.clave).orElseThrow();
+        e.transferenciaId=i.transferenciaId; e.gmfInicial=i.gmfInicial; e.totalDebitoInicial=i.totalDebitoInicial;
         repo.save(e); return i;
     }
 }
@@ -112,6 +230,8 @@ final class JpaStores {
         m.tipo=e.tipo; m.valor=e.valor; m.referencia=e.referencia; return m;
     }
     static Idempotencia domain(IdempotenciaEntity e) {
-        return new Idempotencia(e.clave,e.huella,e.transferenciaId);
+        Idempotencia i=new Idempotencia(e.clave,e.huella,e.transferenciaId);
+        i.clienteId=e.clienteId; i.gmfInicial=e.gmfInicial; i.totalDebitoInicial=e.totalDebitoInicial;
+        return i;
     }
 }

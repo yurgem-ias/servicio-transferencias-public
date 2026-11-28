@@ -7,11 +7,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration
 class SeedData {
-    @Bean CommandLineRunner seed(CuentaRepository cuentas, MovimientoRepository movimientos, TransferenciaRepository transferencias) {
+    @Bean CommandLineRunner seed(CuentaRepository cuentas, MovimientoRepository movimientos, TransferenciaRepository transferencias,
+                                org.springframework.transaction.PlatformTransactionManager manager,
+                                com.bancocordillera.transferencias.application.port.out.AuditoriaStore auditoria) {
         return args -> {
+            new TransactionTemplate(manager).executeWithoutResult(status -> {
             if(cuentas.count()>0) return;
             cuentas.save(new CuentaEntity("C-1001","CL-501","ahorros",3649000,3649000,false,0));
             cuentas.save(new CuentaEntity("C-1002","CL-502","ahorros",12800000,12800000,true,3200000));
@@ -42,8 +46,9 @@ class SeedData {
             pending.gmf=0; pending.totalDebito=500000; pending.estado=Estado.PENDIENTE;
             pending.periodoGmf=java.time.YearMonth.of(2026,11).toString();
             pending.creadaEn=Instant.parse("2026-11-02T18:00:00Z"); pending.actualizadaEn=pending.creadaEn;
-            pending.nextAttemptAt=Instant.parse("2099-01-01T00:00:00Z");
             transferencias.save(pending);
+            auditoria.registrar(JpaStores.domain(pending));
+            });
         };
     }
     private static void add(MovimientoRepository repo,String id,String cuenta,String fecha,TipoMovimiento tipo,long valor,String ref) {

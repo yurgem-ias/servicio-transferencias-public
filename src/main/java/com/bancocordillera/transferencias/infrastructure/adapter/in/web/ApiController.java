@@ -21,7 +21,7 @@ class ApiController {
     @ResponseStatus(HttpStatus.CREATED)
     Object crear(@RequestHeader("X-Cliente-Id") String cliente,@RequestHeader("Idempotency-Key") String key,
                  @Valid @RequestBody TransferenciaRequest request) {
-        try { UUID.fromString(key); } catch(Exception e) { throw new ApiException(400,"Idempotency-Key debe ser UUID"); }
+        try { UUID.fromString(key); } catch(IllegalArgumentException e) { throw new ApiException(400,"Idempotency-Key debe ser UUID"); }
         TransferenciaResult t=service.crear(cliente,key,request.toCommand());
         return new Creada(t.id(),t.estado(),t.monto(),t.gmf(),t.totalDebito(),t.creadaEn());
     }
@@ -34,7 +34,8 @@ class ApiController {
     Object movimientos(@RequestHeader("X-Cliente-Id") String cliente,@PathVariable String id,
                        @RequestParam LocalDate desde,@RequestParam LocalDate hasta,
                        @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="100") int size) {
-        if(page<0||size<1||size>500) throw new ApiException(400,"Paginación inválida: size máximo 500");
+        if(page<0||size<1||size>500||(long)page*size>Integer.MAX_VALUE)
+            throw new ApiException(400,"Paginación inválida: size máximo 500");
         var result=service.movimientos(cliente,id,desde,hasta,new PageQuery(page,size));
         return new Movimientos(id,desde,hasta,result.content().stream().map(ApiController::movimientoDto).toList(),
                 result.page(),result.size(),result.totalElements(),result.hasNext());
