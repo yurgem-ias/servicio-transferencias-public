@@ -25,4 +25,8 @@ GET movimientos permitía materializar un rango completo sin paginación ni lím
 
 ## Prevención en esta solución
 
-El endpoint exige rango máximo de 31 días, pagina con `page`/`size`, default 100 y máximo 500, consulta mediante `Page` y declara índice `(cuenta_id, fecha_contable)`. Pool con máximo configurado y tiempos finitos de conexión (2 s) evitan espera indefinida. El contrato de README instruye paginar. Falta validar p95 con PostgreSQL y volumen representativo; el presupuesto objetivo es <800 ms.
+El endpoint exige rango máximo de 31 días, pagina con `page`/`size`, default 100 y máximo 500, consulta mediante `Page` y declara índice `(cuenta_id, fecha_contable, id)` con orden estable. La memoria de respuesta queda acotada a la página, no al rango completo. El pool tiene espera máxima de 2 s; las consultas/transacciones de lectura tienen límite de 5 s. El perfil PostgreSQL configura también timeout de conexión/socket del driver y `statement_timeout`.
+
+El despacho ACH ocurre fuera de la transacción de reserva y no retiene una conexión durante la espera remota. La prueba ligera ahora carga 60.000 movimientos, verifica páginas acotadas y mide el p95.
+
+Riesgo residual: sigue existiendo un pool compartido de 20 conexiones; `COUNT` y offsets profundos pueden ser costosos. Los timeouts evitan trabajo ilimitado, pero no garantizan el SLO ni cancelación inmediata por desconexión del cliente. No se ha validado PostgreSQL con los 1.712.448 movimientos del incidente ni carga concurrente de ERP/transferencias. El presupuesto objetivo sigue siendo <800 ms.

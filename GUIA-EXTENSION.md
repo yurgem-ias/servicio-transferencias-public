@@ -14,3 +14,11 @@ El controlador HTTP vive en `infrastructure/adapter/in/web`, el puerto de entrad
 6. **Asegura rendimiento.** Añade el índice requerido en la entidad JPA/migración para filtros reales, por ejemplo `(cliente_id, cuenta_origen, estado, creada_en)`, y valida plan con PostgreSQL antes de desplegar.
 7. **Prueba.** Cubre filtros independientes/combinados, página vacía, tamaño inválido, estado inválido y dos clientes con transferencias ajenas. Verifica que el segundo cliente no vea filas del primero.
 8. **Valida y documenta.** Ejecuta `.\mvnw.cmd test`, añade contrato de API y documenta orden, límites y métricas. No loguees request/response completos.
+
+## Invariantes que no debes romper
+
+- No uses el listado para despachar: el dispatcher reclama órdenes y respeta FIFO por cuenta para conservar la cuota GMF comprometida.
+- No actualices una transferencia con una copia obtenida por un listado; las escrituras financieras requieren bloqueo y transiciones protegidas.
+- No cambies la respuesta idempotente original cuando GET refleje un impuesto final menor.
+- La consulta no debe generar movimientos ni eventos financieros. Mantén una transacción de lectura acotada.
+- Para medir en PostgreSQL usa la suite opt-in y una base nueva y desechable; H2 no demuestra el SLO del banco.
