@@ -19,19 +19,19 @@ class ApiController {
     ApiController(TransferenciasUseCase service) { this.service=service; }
     @PostMapping("/transferencias")
     @ResponseStatus(HttpStatus.CREATED)
-    Object crear(@RequestHeader("X-Cliente-Id") String cliente,@RequestHeader("Idempotency-Key") String key,
+    Creada crear(@RequestHeader("X-Cliente-Id") String cliente,@RequestHeader("Idempotency-Key") String key,
                  @Valid @RequestBody TransferenciaRequest request) {
         try { UUID.fromString(key); } catch(IllegalArgumentException e) { throw new ApiException(400,"Idempotency-Key debe ser UUID"); }
         TransferenciaResult t=service.crear(cliente,key,request.toCommand());
         return new Creada(t.id(),t.estado(),t.monto(),t.gmf(),t.totalDebito(),t.creadaEn());
     }
     @GetMapping("/transferencias/{id}")
-    Object obtener(@RequestHeader("X-Cliente-Id") String cliente,@PathVariable String id) {
+    Detalle obtener(@RequestHeader("X-Cliente-Id") String cliente,@PathVariable String id) {
         TransferenciaResult t=service.obtener(cliente,id);
         return new Detalle(t.id(),t.estado(),t.monto(),t.gmf(),t.totalDebito(),t.bancoDestino(),t.cuentaDestino(),t.codigoRechazo(),t.creadaEn(),t.actualizadaEn());
     }
     @GetMapping("/cuentas/{id}/movimientos")
-    Object movimientos(@RequestHeader("X-Cliente-Id") String cliente,@PathVariable String id,
+    Movimientos movimientos(@RequestHeader("X-Cliente-Id") String cliente,@PathVariable String id,
                        @RequestParam LocalDate desde,@RequestParam LocalDate hasta,
                        @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="100") int size) {
         if(page<0||size<1||size>500||(long)page*size>Integer.MAX_VALUE)

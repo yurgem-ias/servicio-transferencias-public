@@ -23,6 +23,10 @@ class ApiErrors {
     ResponseEntity<Map<String,String>> api(ApiException e) {
         return ResponseEntity.status(e.status).body(Map.of("error",e.getMessage()));
     }
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    ResponseEntity<Map<String,String>> notFound(org.springframework.web.servlet.resource.NoResourceFoundException e) {
+        return ResponseEntity.status(404).body(Map.of("error","Recurso no encontrado"));
+    }
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String,String>> unexpected(Exception e) {
         log.error("Error interno de API tipo={}",e.getClass().getName());

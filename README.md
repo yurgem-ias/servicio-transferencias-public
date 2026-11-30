@@ -34,6 +34,36 @@ En local, si no se configura `DATABASE_URL`, se usa H2 en `./data/transferencias
 
 ## API
 
+### Swagger para pruebas locales
+
+Swagger queda deshabilitado por defecto. Para habilitarlo en tu computadora:
+
+```powershell
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
+```
+
+Abre http://localhost:8080/swagger-ui.html. Selecciona un endpoint y pulsa **Try it out**:
+
+- `X-Cliente-Id`: `CL-501` para `C-1001`, `CL-502` para `C-1002` o `CL-503` para `C-1003`/`C-1006`.
+- En POST usa un UUID nuevo como `Idempotency-Key`; repetirlo con el mismo cuerpo prueba idempotencia.
+- No necesitas JWT local: se simula la identidad que propagaría el gateway. No uses datos reales del beneficiario.
+
+Cuerpo de ejemplo para POST:
+
+```json
+{
+  "cuentaOrigen": "C-1001",
+  "bancoDestino": "1007",
+  "cuentaDestino": "1234567890",
+  "tipoCuentaDestino": "AHORROS",
+  "documentoBeneficiario": "12345678",
+  "nombreBeneficiario": "Beneficiario de prueba",
+  "monto": 1000
+}
+```
+
+Guarda el `id` de la respuesta y consulta GET transferencia hasta ver su estado final. Para movimientos usa `desde=2026-11-01`, `hasta=2026-11-03`, `page=0`, `size=100` con `C-1001` y `CL-501`. Las pruebas manuales modifican la BD H2 local; reiniciar no restaura saldos. Para una sesión desechable agrega `"-Dspring-boot.run.arguments=--spring.datasource.url=jdbc:h2:mem:swagger"` al comando de arranque.
+
 `POST /transferencias` requiere `Idempotency-Key` UUID, `X-Cliente-Id` y el cuerpo establecido en el reto. `GET /transferencias/{id}` y `GET /cuentas/{id}/movimientos` también requieren identidad de cliente. Los movimientos aceptan `desde`, `hasta` en ISO `AAAA-MM-DD`, `page` (base cero) y `size` (predeterminado 100, máximo 500). Toda consulta se limita a 31 días. La respuesta del extracto incluye metadatos de paginación.
 
 Las transferencias se responden inicialmente como `PENDIENTE`; el worker las actualiza a `ENVIADA`, `APLICADA` o `RECHAZADA`. El puerto `AchGateway` se implementa mediante un cliente HTTP real que consume el proveedor simulado `POST /ordenes` y `GET /ordenes/{referencia}`. No llama al simulador en proceso. La prueba de integración recorre consumidor, contrato HTTP y liquidación.
